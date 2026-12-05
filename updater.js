@@ -90,26 +90,42 @@
   }
 
   async function writeWorldbook(wb) {
-    var ST = hostWin().SillyTavern;
-    if (!ST || typeof ST.saveWorldInfo !== 'function') {
-      throw new Error('无法访问世界书接口（SillyTavern.saveWorldInfo 缺失）');
-    }
+    var w = hostWin(), ST = w.SillyTavern, TH = w.TavernHelper;
     var name = wb.name;
     var data = { entries: {} };
     wb.entries.forEach(function (e, i) {
       data.entries[i] = v3EntryToSt(e, i);
     });
-    await ST.saveWorldInfo(name, data);
-    return wb.entries.length;
+
+    // 路线 1：酒馆助手 replaceWorldbook（推荐）
+    if (TH && typeof TH.replaceWorldbook === 'function') {
+      await TH.replaceWorldbook(name, data);
+      return { count: wb.entries.length, via: 'TavernHelper.replaceWorldbook' };
+    }
+    // 路线 2：SillyTavern.saveWorldInfo
+    if (ST && typeof ST.saveWorldInfo === 'function') {
+      await ST.saveWorldInfo(name, data);
+      return { count: wb.entries.length, via: 'SillyTavern.saveWorldInfo' };
+    }
+    // 路线 3：直接打 ST 接口
+    var ctx = (ST && typeof ST.getContext === 'function') ? ST.getContext() : ST;
+    var headers = { 'Content-Type': 'application/json' };
+    try {
+      if (ctx && ctx.getRequestHeaders) headers = Object.assign(headers, ctx.getRequestHeaders());
+      else if (ST && ST.getRequestHeaders) headers = Object.assign(headers, ST.getRequestHeaders());
+    } catch (e) {}
+    var res = await fetch('/api/worldinfo/edit', {
+      method: 'POST', headers: headers,
+      body: JSON.stringify({ name: name, data: data })
+    });
+    if (!res.ok) throw new Error('世界书接口 HTTP ' + res.status);
+    return { count: wb.entries.length, via: '/api/worldinfo/edit' };
   }
 
   /* ---------- 角色卡写入 ---------- */
   async function writeCard(fields, payload) {
     var w = hostWin();
     var TH = w.TavernHelper;
-    if (!TH || typeof TH.replaceCharacter !== 'function') {
-      throw new Error('无法访问角色卡接口（TavernHelper.replaceCharacter 缺失）');
-    }
     var ST = w.SillyTavern;
     var ctx = (ST && typeof ST.getContext === 'function') ? ST.getContext() : ST;
     var avatar = ctx && ctx.characters && ctx.characters[ctx.characterId]
@@ -159,8 +175,29 @@
     if (fields.post_history_instructions !== undefined) updated.post_history_instructions = fields.post_history_instructions;
     if (fields.alternate_greetings !== undefined) updated.alternate_greetings = fields.alternate_greetings;
 
-    await TH.replaceCharacter(avatar, updated);
-    return true;
+    // 路线 1：酒馆助手 replaceCharacter
+    if (TH && typeof TH.replaceCharacter === 'function') {
+      await TH.replaceCharacter(avatar, updated);
+      return { via: 'TavernHelper.replaceCharacter' };
+    }
+    // 路线 2：直接改内存 + ST 接口保存
+    var ctx2 = (ST && typeof ST.getContext === 'function') ? ST.getContext() : ST;
+    var chid = ctx2 ? ctx2.characterId : null;
+    if (chid != null && ctx2.characters && ctx2.characters[chid]) {
+      Object.assign(ctx2.characters[chid], updated);
+    }
+    var headers = { 'Content-Type': 'application/json' };
+    try {
+      if (ctx2 && ctx2.getRequestHeaders) headers = Object.assign(headers, ctx2.getRequestHeaders());
+      else if (ST && ST.getRequestHeaders) headers = Object.assign(headers, ST.getRequestHeaders());
+    } catch (e) {}
+    var form = new URLSearchParams();
+    form.append('ch_name', updated.name || '');
+    form.append('json_data', JSON.stringify(updated));
+    form.append('avatar_url', avatar);
+    var res = await fetch('/api/characters/edit', { method: 'POST', headers: headers, body: form.toString() });
+    if (!res.ok) throw new Error('角色卡接口 HTTP ' + res.status);
+    return { via: '/api/characters/edit' };
   }
 
   /* ---------- 主流程 ---------- */
@@ -194,21 +231,31 @@
 
       if (!silent) toast('发现 v' + data.version + '，正在写入…', 'info');
 
-      var wbCount = 0;
-      try { wbCount = await writeWorldbook(data.worldbook); }
-      catch (e) { console.warn('[海岛领主] 世界书写入失败', e); }
+      var wbRes = null, wbErr = null;
+      try { wbRes = await writeWorldbook(data.worldbook); }
+      catch (e) { wbErr = e; console.warn('[海岛领主] 世界书写入失败', e); }
 
-      var cardOk = false;
-      try { cardOk = await writeCard(data.fields, data); }
-      catch (e) { console.warn('[海岛领主] 角色卡写入失败', e); }
+      var cardRes = null, cardErr = null;
+      try { cardRes = await writeCard(data.fields, data); }
+      catch (e) { cardErr = e; console.warn('[海岛领主] 角色卡写入失败', e); }
 
-      if (cardOk || wbCount) {
-        toast('✅ 更新完成：v' + data.version + '（世界书 ' + wbCount + ' 条）', 'success');
+      if (wbRes || cardRes) {
+        var parts = [];
+        if (wbRes) parts.push('世界书 ' + wbRes.count + ' 条（' + wbRes.via + '）');
+        if (cardRes) parts.push('角色卡（' + cardRes.via + '）');
+        toast('✅ 更新完成 v' + data.version + '：' + parts.join('，'), 'success');
+        if (wbErr) console.warn('[海岛领主] 世界书失败：' + wbErr.message);
+        if (cardErr) console.warn('[海岛领主] 角色卡失败：' + cardErr.message);
         setTimeout(function () {
           try { if (hostWin().location) hostWin().location.reload(); } catch (e) {}
-        }, 1200);
+        }, 1500);
       } else {
-        toast('更新失败：接口不可用', 'error');
+        // 具体报错，不再是笼统的「接口不可用」
+        var why = [];
+        if (wbErr) why.push('世界书：' + wbErr.message);
+        if (cardErr) why.push('角色卡：' + cardErr.message);
+        toast('更新失败 — ' + (why.join('；') || '未知'), 'error');
+        console.error('[海岛领主] 更新失败详情', { wbErr: wbErr, cardErr: cardErr });
       }
     } catch (e) {
       toast('更新失败：' + (e && e.message), 'error');
@@ -264,6 +311,27 @@
     }
   }
 
+
+  /* ---------- 环境诊断 ---------- */
+  function diagnose() {
+    var w = hostWin(), ST = w.SillyTavern, TH = w.TavernHelper;
+    var ctx = (ST && typeof ST.getContext === 'function') ? ST.getContext() : ST;
+    var rows = [
+      ['TavernHelper 存在', !!TH],
+      ['TH.replaceCharacter', !!(TH && typeof TH.replaceCharacter === 'function')],
+      ['TH.replaceWorldbook', !!(TH && typeof TH.replaceWorldbook === 'function')],
+      ['ST.saveWorldInfo', !!(ST && typeof ST.saveWorldInfo === 'function')],
+      ['ST.getContext', !!(ST && typeof ST.getContext === 'function')],
+      ['ST.characters', !!(ctx && ctx.characters)],
+      ['当前角色 avatar', ctx && ctx.characters && ctx.characters[ctx.characterId] ? ctx.characters[ctx.characterId].avatar : '(无)'],
+      ['当前角色版本', ctx && ctx.characters && ctx.characters[ctx.characterId] ? (ctx.characters[ctx.characterId].character_version || '(空)') : '(无)'],
+    ];
+    var txt = rows.map(function (r) { return (r[1] ? '✓ ' : '✗ ') + r[0] + ': ' + (typeof r[1] === 'string' ? r[1] : (r[1] ? '可用' : '缺失')); }).join('\n');
+    console.log('[海岛领主] 环境诊断\n' + txt);
+    alert('【海岛领主 · 环境诊断】\n\n' + txt + '\n\n详情见浏览器控制台。');
+    return rows;
+  }
+
   /* ---------- 注册按钮 ---------- */
   var disposers = [];
   try {
@@ -296,6 +364,8 @@
       if (hp && hp.stop) disposers.push(hp);
       var hCdn = eventOn(getButtonEvent('刷新CDN'), function () { refreshCdn(); });
       if (hCdn && hCdn.stop) disposers.push(hCdn);
+      var hD = eventOn(getButtonEvent('诊断'), function () { diagnose(); });
+      if (hD && hD.stop) disposers.push(hD);
       var h2 = eventOn(getButtonEvent('检查版本'), function () {
         toast('当前版本 v' + (function () {
           try {
@@ -315,5 +385,5 @@
       disposers.forEach(function (h) { try { h.stop(); } catch (e) {} });
     }
   };
-  console.log('[海岛领主] 已就绪，按钮：云端更新 / 刷新CDN / 检查版本');
+  console.log('[海岛领主] 已就绪，按钮：云端更新 / 刷新CDN / 诊断');
 })();
