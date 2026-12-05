@@ -8,7 +8,7 @@
     try { window.__ISLAND_PANEL_RENDERER__.destroy(); } catch (e) {}
   }
 
-  var BUILD = 'v4.10.0';   // 面板版本，显示在页脚，便于确认加载的是哪一版
+  var BUILD = 'v4.10.1';   // 面板版本，显示在页脚，便于确认加载的是哪一版
   var GOLD = '#ffd98a', DIM = '#93a4cc', LINE = 'rgba(212,175,55,.35)';
   var CARD = 'background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:6px 9px';
   var INIT = {
@@ -74,43 +74,75 @@
     });
   }
 
-  var lastDiag = { msgs: 0, parsed: 0 };
+  var lastDiag = { msgs: 0, parsed: 0, source: '?' };
 
-  /* 多路读取聊天记录：新版酒馆用 getContext().chat */
-  function getChat() {
-    var w = (function () { try { return window.parent !== window ? window.parent : window; } catch (e) { return window; } })();
-    var ST = w.SillyTavern || window.SillyTavern;
-    // 1. getContext().chat（新版本首选）
-    try {
-      if (ST && typeof ST.getContext === 'function') {
-        var ctx = ST.getContext();
-        if (ctx && Array.isArray(ctx.chat) && ctx.chat.length) return ctx.chat;
-      }
-    } catch (e) {}
-    // 2. SillyTavern.chat
-    try { if (ST && Array.isArray(ST.chat) && ST.chat.length) return ST.chat; } catch (e) {}
-    try { if (w.SillyTavern && Array.isArray(w.SillyTavern.chat) && w.SillyTavern.chat.length) return w.SillyTavern.chat; } catch (e) {}
-    // 3. 酒馆助手 getChatMessages
-    try {
-      var TH = w.TavernHelper;
-      if (TH && typeof TH.getChatMessages === 'function') {
-        var arr = TH.getChatMessages('0-{{lastMessageId}}');
-        if (Array.isArray(arr) && arr.length) {
-          return arr.map(function (x) { return { mes: x.message || x.mes, is_user: x.is_user }; });
+  /* 多路读取聊天记录：对 iframe 自身与 parent 都尝试，选变量块最多的来源 */
+  function collectChatArrays() {
+    var wins = [];
+    // iframe 自身优先（酒馆助手注入的代理通常在这里）
+    try { wins.push(window); } catch (e) {}
+    try { if (window.parent && window.parent !== window) wins.push(window.parent); } catch (e) {}
+    var arrays = [];
+    wins.forEach(function (w) {
+      var ST = null;
+      try { ST = w.SillyTavern; } catch (e) {}
+      // 路径 1: getContext().chat
+      try {
+        if (ST && typeof ST.getContext === 'function') {
+          var ctx = ST.getContext();
+          if (ctx && Array.isArray(ctx.chat) && ctx.chat.length) arrays.push(ctx.chat);
         }
-      }
-    } catch (e) {}
-    // 4. jQuery 抓 DOM
+      } catch (e) {}
+      // 路径 2: SillyTavern.chat
+      try { if (ST && Array.isArray(ST.chat) && ST.chat.length) arrays.push(ST.chat); } catch (e) {}
+      // 路径 3: TavernHelper.getChatMessages
+      try {
+        var TH = w.TavernHelper;
+        if (TH && typeof TH.getChatMessages === 'function') {
+          var arr = TH.getChatMessages('0-{{lastMessageId}}');
+          if (Array.isArray(arr) && arr.length) {
+            arrays.push(arr.map(function (x) {
+              return { mes: (typeof x === 'string') ? x : (x.message || x.mes || ''), is_user: x.is_user };
+            }));
+          }
+        }
+      } catch (e) {}
+    });
+    // 路径 4: DOM 兜底
     try {
       var doc = hostDoc();
       var nodes = doc.querySelectorAll('.mes[mesid] .mes_text');
       if (nodes && nodes.length) {
         var out = [];
         for (var i = 0; i < nodes.length; i++) out.push({ mes: nodes[i].innerText || '' });
-        return out;
+        arrays.push(out);
       }
     } catch (e) {}
-    return [];
+    return arrays;
+  }
+
+  function countVarBlocks(arr) {
+    var n = 0;
+    arr.forEach(function (m) {
+      var t = (m && (m.mes || m.message)) || '';
+      if (typeof t === 'string') n += (t.match(/<UpdateVariable>/g) || []).length;
+    });
+    return n;
+  }
+
+  function getChat() {
+    var all = collectChatArrays();
+    if (!all.length) return [];
+    // 选含变量块最多的来源；都没有变量块则选消息最多的
+    var best = all[0], bestScore = countVarBlocks(best);
+    for (var i = 1; i < all.length; i++) {
+      var s = countVarBlocks(all[i]);
+      if (s > bestScore || (s === 0 && bestScore === 0 && all[i].length > best.length)) {
+        best = all[i]; bestScore = s;
+      }
+    }
+    lastDiag.source = best;
+    return best;
   }
 
   function readState() {
