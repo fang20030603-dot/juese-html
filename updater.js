@@ -104,7 +104,7 @@
   }
 
   /* ---------- 角色卡写入 ---------- */
-  async function writeCard(fields) {
+  async function writeCard(fields, payload) {
     var w = hostWin();
     var TH = w.TavernHelper;
     if (!TH || typeof TH.replaceCharacter !== 'function') {
@@ -124,6 +124,33 @@
      'mes_example','first_mes','alternate_greetings','tags'].forEach(function (k) {
       if (fields[k] !== undefined) updated[k] = fields[k];
     });
+    // 版本号也要写回，否则卡列表一直显示旧版本
+    if (fields.character_version !== undefined) {
+      updated.character_version = fields.character_version;
+      updated.character_version_id = fields.character_version;   // ST 内部字段
+    }
+    // 脚本（可选）：按名字合并——同名覆盖、云端没有的本地脚本保留
+    if (payload.scripts && payload.scripts.length) {
+      updated.extensions = updated.extensions || {};
+      updated.extensions.tavern_helper = updated.extensions.tavern_helper || {};
+      var local = updated.extensions.tavern_helper.scripts || [];
+      var byName = {};
+      payload.scripts.forEach(function (s) { byName[s.name] = s; });
+      var merged = [];
+      var used = {};
+      local.forEach(function (s) {
+        if (byName[s.name]) { merged.push(byName[s.name]); used[s.name] = 1; }
+        else merged.push(s);                       // 云端没这个脚本 → 保留本地
+      });
+      Object.keys(byName).forEach(function (n) {
+        if (!used[n]) merged.push(byName[n]);       // 云端新增的脚本 → 追加
+      });
+      updated.extensions.tavern_helper.scripts = merged;
+    }
+    if (payload.regex_scripts && payload.regex_scripts.length) {
+      updated.extensions = updated.extensions || {};
+      updated.extensions.regex_scripts = payload.regex_scripts;
+    }
     // ST 内部常用驼峰名
     if (fields.description !== undefined) updated.description = fields.description;
     if (fields.first_mes !== undefined) updated.first_mes = fields.first_mes;
@@ -172,7 +199,7 @@
       catch (e) { console.warn('[海岛领主] 世界书写入失败', e); }
 
       var cardOk = false;
-      try { cardOk = await writeCard(data.fields); }
+      try { cardOk = await writeCard(data.fields, data); }
       catch (e) { console.warn('[海岛领主] 角色卡写入失败', e); }
 
       if (cardOk || wbCount) {
