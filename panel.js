@@ -8,7 +8,7 @@
     try { window.__ISLAND_PANEL_RENDERER__.destroy(); } catch (e) {}
   }
 
-  var BUILD = 'v4.1.0';   // 面板版本，显示在页脚，便于确认加载的是哪一版
+  var BUILD = 'v4.3.3';   // 面板版本，显示在页脚，便于确认加载的是哪一版
   var GOLD = '#ffd98a', DIM = '#93a4cc', LINE = 'rgba(212,175,55,.35)';
   var CARD = 'background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:6px 9px';
   var INIT = {
@@ -139,10 +139,11 @@
       '<div style="font-size:15px;font-weight:700;color:#fff;line-height:1.35">' + v + '</div></div>';
   }
   function bar(name, val) {
-    var n = Number(val) || 0;
+    // 支持纯数字或「当前 / 上限」这类字符串
+    var txt = (typeof val === 'number') ? fmtNum(val) : String(val == null ? 0 : val);
     return '<div style="' + CARD + '">' +
       '<div style="font-size:11px;color:' + DIM + ';line-height:1.3">' + esc(name) + '</div>' +
-      '<div style="font-size:15px;font-weight:700;color:#fff;line-height:1.3">' + esc(n) + '</div></div>';
+      '<div style="font-size:15px;font-weight:700;color:#fff;line-height:1.3">' + esc(txt) + '</div></div>';
   }
   function person(x, role) {
     if (typeof x === 'string') return esc(x);
@@ -183,7 +184,11 @@
 
   function paneOverview(st) {
     var hd = st.海岛 || {}, lo = st.领主 || {}, re = st.资源 || {};
-    var res = Object.keys(re).map(function (k) { return bar(k, re[k]); }).join('');
+    var cap = 200 + (Number(lo.等级) || 1) * 50;   // 魔力上限 = 200 + 领主等级×50
+    var res = Object.keys(re).map(function (k) {
+      if (k === '魔力') return bar(k, fmtNum(re[k]) + ' / ' + fmtNum(cap));
+      return bar(k, re[k]);
+    }).join('');
     return '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px">' +
         stat('海岛范围', esc(hd.范围 || '—') + '·' + fmtArea(hd.面积平方米)) +
         stat('当前周数', '第 ' + esc(hd.当前周数 || '?') + ' 周') +
