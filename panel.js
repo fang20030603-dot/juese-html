@@ -8,7 +8,7 @@
     try { window.__ISLAND_PANEL_RENDERER__.destroy(); } catch (e) {}
   }
 
-  var BUILD = 'v4.10.1';   // 面板版本，显示在页脚，便于确认加载的是哪一版
+  var BUILD = 'v4.10.2';   // 面板版本，显示在页脚，便于确认加载的是哪一版
   var GOLD = '#ffd98a', DIM = '#93a4cc', LINE = 'rgba(212,175,55,.35)';
   var CARD = 'background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:6px 9px';
   var INIT = {
@@ -351,7 +351,13 @@
 
   function list(a, role) {
     a = dedupe(a);
-    if (!Array.isArray(a) || !a.length) return '<span style="color:#5d6d95;font-style:italic">暂无</span>';
+    if (!Array.isArray(a) || !a.length) {
+      // 空列表时提示：可能 AI 只在正文写了角色但没写变量
+      var hint = lastDiag.parsed === 0
+        ? '暂无（未读到变量块）'
+        : '暂无（若正文有角色登场，说明 AI 漏写 insert）';
+      return '<span style="color:#5d6d95;font-style:italic">' + hint + '</span>';
+    }
     return a.map(function (x) { return person(x, role); }).join('<span style="color:#46527a"> ｜ </span>');
   }
   function row(k, v) {
