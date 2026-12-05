@@ -8,7 +8,7 @@
     try { window.__ISLAND_PANEL_RENDERER__.destroy(); } catch (e) {}
   }
 
-  var BUILD = 'v4.10.2';   // 面板版本，显示在页脚，便于确认加载的是哪一版
+  var BUILD = 'v4.11.0';   // 面板版本，显示在页脚，便于确认加载的是哪一版
   var GOLD = '#ffd98a', DIM = '#93a4cc', LINE = 'rgba(212,175,55,.35)';
   var CARD = 'background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:6px 9px';
   var INIT = {
@@ -57,11 +57,24 @@
         var s = seg(op.path); if (!s.length) return;
         var key = s[s.length - 1], parent = s.length > 1 ? getSeg(st, s.slice(0, -1)) : st;
         if (op.op === 'replace' || op.op === 'set') setSeg(st, s, op.value);
-        else if (op.op === 'delta' || op.op === 'add') {
+        else if (op.op === 'delta') {
           var cur = getSeg(st, s);
           var d = typeof op.value === 'number' ? op.value : Number(op.value) || 0;
           setSeg(st, s, (typeof cur === 'number' ? cur : 0) + d);
-        } else if (op.op === 'insert') {
+        } else if (op.op === 'add') {
+          // add 遵循 JSON Patch 语义：数组末尾/指定位插入，对象则覆盖字段
+          if (Array.isArray(parent)) {
+            if (key === '-' || key === '') parent.push(op.value);
+            else parent.splice(Number(key), 0, op.value);
+          } else if (op.value !== null && typeof op.value === 'object' && !Array.isArray(op.value)
+                     && parent && typeof parent === 'object' && key !== '-' && parent[key] && typeof parent[key] === 'object'
+                     && !Array.isArray(parent[key])) {
+            // 对象合并（AI 常用 add 增量更新对象字段）
+            Object.keys(op.value).forEach(function (k) { parent[key][k] = op.value[k]; });
+          } else {
+            setSeg(st, s, op.value);
+          }
+        } else if (op.op === 'insert' || op.op === 'append') {
           if (Array.isArray(parent)) {
             if (key === '-' || key === '') parent.push(op.value);
             else parent.splice(Number(key), 0, op.value);
@@ -210,6 +223,42 @@
         }
       }
     });
+    return normalizeState(st);
+  }
+
+  /* 归一化：把 AI 写错的容器结构纠正回数组 */
+  var ARRAY_KEYS = ['天赋','血脉特性','伴侣','仆人','宠物','后代','俘虏','女奴','奴隶'];
+  var OBJ_ARRAY_KEYS = { '岛内': ['野兽','异族部落'] };
+  function normalizeState(st) {
+    ARRAY_KEYS.forEach(function (k) {
+      var v = st[k];
+      if (Array.isArray(v)) return;
+      if (v === undefined || v === null || v === 0 || v === '' || typeof v === 'number') { st[k] = []; return; }
+      if (typeof v === 'object') st[k] = [v];          // 单个对象 → 包成数组
+      else st[k] = [];
+    });
+    Object.keys(OBJ_ARRAY_KEYS).forEach(function (box) {
+      var o = st[box];
+      if (!o || typeof o !== 'object' || Array.isArray(o)) { st[box] = {}; o = st[box]; }
+      OBJ_ARRAY_KEYS[box].forEach(function (k) {
+        var v = o[k];
+        if (Array.isArray(v)) return;
+        if (v === undefined || v === null || v === 0 || typeof v === 'number') { o[k] = []; return; }
+        if (typeof v === 'object') o[k] = [v];
+        else o[k] = [];
+      });
+    });
+    // 资源：剔除非法键，只留五项
+    var RES = ['食物','木材','石材','金币','魔力'];
+    if (!st.资源 || typeof st.资源 !== 'object' || Array.isArray(st.资源)) st.资源 = {};
+    Object.keys(st.资源).forEach(function (k) {
+      if (RES.indexOf(k) === -1) {
+        var num = Number(st.资源[k]);
+        if (!isNaN(num) && num) st.资源['金币'] = (Number(st.资源['金币']) || 0) + num; // 非法资源折算成金币
+        delete st.资源[k];
+      }
+    });
+    RES.forEach(function (k) { st.资源[k] = Number(st.资源[k]) || 0; });
     return st;
   }
 
